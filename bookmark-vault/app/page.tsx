@@ -2,12 +2,14 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
+import { useRouter } from "next/navigation";
 
 type Bookmark = {
   id: string;
   title: string;
   url: string;
   tags: string[];
+  user_id: string | null;
   created_at: string;
 };
 
@@ -27,6 +29,11 @@ function parseTags(input: string) {
 }
 
 export default function Home() {
+  const router = useRouter();
+
+  const [userId, setUserId] = useState<string | null>(null);
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+
   const [items, setItems] = useState<Bookmark[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -55,23 +62,47 @@ export default function Home() {
     });
   }, [items, query, tagFilter]);
 
-  async function load() {
+  async function requireAuthAndLoad() {
     setLoading(true);
-    const { data, error } = await supabase
+
+    const { data } = await supabase.auth.getSession();
+    const session = data.session;
+
+    if (!session?.user) {
+      router.replace("/login");
+      return;
+    }
+
+    setUserId(session.user.id);
+    setUserEmail(session.user.email ?? null);
+
+    // RLS 덕분에 "내 것만" 내려옴
+    const { data: rows, error } = await supabase
       .from("bookmarks")
       .select("*")
       .order("created_at", { ascending: false });
 
-    if (!error && data) setItems(data as Bookmark[]);
+    if (!error && rows) setItems(rows as Bookmark[]);
     setLoading(false);
   }
 
   useEffect(() => {
-    load();
+    requireAuthAndLoad();
+
+    // 세션 변경 감지 (다른 탭에서 로그아웃 등)
+    const { data: sub } = supabase.auth.onAuthStateChange(() => {
+      requireAuthAndLoad();
+    });
+
+    return () => {
+      sub.subscription.unsubscribe();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function addBookmark(e: React.FormEvent) {
     e.preventDefault();
+    if (!userId) return;
 
     const finalTitle = title.trim();
     const finalUrl = normalizeUrl(url);
@@ -86,10 +117,10 @@ export default function Home() {
       title: finalTitle,
       url: finalUrl,
       tags,
+      user_id: userId, // ✅ 핵심: RLS 통과용
     });
 
     if (error) {
-      // URL 유니크 인덱스 때문에 중복이면 여기로 올 수 있음
       alert(error.message);
       return;
     }
@@ -97,7 +128,7 @@ export default function Home() {
     setTitle("");
     setUrl("");
     setTagsText("");
-    await load();
+    await requireAuthAndLoad();
   }
 
   async function removeBookmark(id: string) {
@@ -111,14 +142,27 @@ export default function Home() {
     setItems((prev) => prev.filter((x) => x.id !== id));
   }
 
+  async function signOut() {
+    await supabase.auth.signOut();
+    router.replace("/login");
+  }
+
   return (
     <main className="min-h-screen bg-neutral-50 text-neutral-900">
       <div className="mx-auto max-w-3xl p-6">
-        <header className="mb-6">
-          <h1 className="text-3xl font-bold">링크창고</h1>
-          <p className="mt-1 text-sm text-neutral-600">
-            자주 쓰는 링크를 저장하고 검색하세요.
-          </p>
+        <header className="mb-6 flex items-start justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-bold">링크창고</h1>
+            <p className="mt-1 text-sm text-neutral-600">
+              {userEmail ? `${userEmail}로 로그인됨` : "내 링크를 저장하고 검색하세요."}
+            </p>
+          </div>
+          <button
+            onClick={signOut}
+            className="h-10 rounded-xl border border-neutral-200 px-4 text-sm hover:bg-neutral-50"
+          >
+            로그아웃
+          </button>
         </header>
 
         <section className="rounded-2xl bg-white p-5 shadow-sm border border-neutral-200">
@@ -165,7 +209,7 @@ export default function Home() {
               </button>
               <button
                 type="button"
-                onClick={load}
+                onClick={requireAuthAndLoad}
                 className="rounded-xl border border-neutral-200 px-4 py-2 hover:bg-neutral-50"
               >
                 새로고침
@@ -255,7 +299,7 @@ export default function Home() {
         </section>
 
         <footer className="mt-8 text-xs text-neutral-500">
-          1단계 MVP (로그인 없이 Supabase 저장). 다음: 로그인 + 개인별 보관함.
+          2단계 완료: 로그인 + RLS + 개인별 보관함
         </footer>
       </div>
     </main>
